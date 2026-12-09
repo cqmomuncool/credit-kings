@@ -1,2 +1,2 @@
 # credit-kings
-Credit game
+This is a project for my financial class feel free to use it!
