@@ -10,15 +10,23 @@ const RANKS = ['A','2','3','4','5','6','7','8','9','10','J','Q','K'];
 const POINTS = { A:30, '2':5, '3':5, '4':5, '5':10, '6':10, '7':10, '8':15, '9':15, '10':15, J:20, Q:20, K:25 };
 // One financial action per rank, in RANKS order.
 const TITLES = {
-  hearts: ['Paid off a loan early','Paid a bill on time','Set up autopay','Checked your credit report',
+  hearts: ['Paid off a loan early','Paid a bill on time','Set up autopay','Applied only for credit you needed',
            'Lowered card utilization','Built an emergency fund','Won a report dispute','Kept an old account open',
-           'Saved a raise','Paid a card in full','Added a healthy credit mix','12 months of perfect payments',
-           'Limit raised, no new debt'],
-  spades: ['Defaulted on a loan','Paid a bill late','Opened too many new cards','Ignored your credit report',
+           'Waited between credit applications','Paid a card in full','Added a healthy credit mix','12 months of perfect payments',
+           'Oldest account turned 10 years old'],
+  spades: ['Defaulted on a loan','Paid a bill late','Opened too many new cards','Opened a store card on impulse',
            'Used half your credit limit','Took a payday loan','Maxed out a credit card','Closed your oldest account',
            'Co-signed a risky loan','Missed a payment by 30 days','Account sent to collections','Car repossessed',
            'Foreclosure on your home']
 };
+
+// The 5 score factors (name, % of a real score). Each card belongs to one, in RANKS order.
+const COMP = { P:['Payment History',35], U:['Amounts Owed',30], L:['Length of History',15], N:['New Credit',10], M:['Credit Mix',10] };
+const COMPS = { hearts: 'UPPNUPPLNUMPL', spades: 'PPNNUUULMPPPP' };
+// Cards that move a player's credit utilization (% of limits used).
+const UTIL = { '5h':-40, '10h':-60, Ah:-25, '5s':40, '6s':30, '7s':60 };
+// Score tier decides loan approval and how much an on-time payment earns.
+const TIERS = [{ min:740, name:'Excellent', pay:14 }, { min:670, name:'Good', pay:10 }, { min:580, name:'Fair', pay:6 }, { min:0, name:'Poor', pay:3 }];
 
 /* ========== 2. GAME ENGINE ========== */
 let G = null; // the whole game state lives here
@@ -28,7 +36,7 @@ function buildDeck() {
   for (const suit of ['hearts', 'spades']) {
     RANKS.forEach((rank, i) => {
       const pts = POINTS[rank];
-      deck.push({ id: rank + suit[0], rank, suit, value: suit === 'hearts' ? pts : -pts, title: TITLES[suit][i] });
+      deck.push({ id: rank + suit[0], rank, suit, value: suit === 'hearts' ? pts : -pts, title: TITLES[suit][i], comp: COMPS[suit][i] });
     });
   }
   return deck; // 26 cards
@@ -43,9 +51,9 @@ function shuffle(a) { // Fisher-Yates
 }
 
 function newGame(names, sabotage) {
-  G = { players: names.map(n => ({ name: n, score: CONFIG.START, hand: [] })),
+  G = { players: names.map(n => ({ name: n, score: CONFIG.START, hand: [], util: 40, thin: true, age: 0, turns: 0, comps: {}, balanced: false, loan: null, lastHit: 0, nextCheck: 0 })),
         deck: shuffle(buildDeck()), discard: [], current: 0, phase: 'privacy',
-        history: [], turn: 1, winner: null, sabotage };
+        history: [], turn: 1, winner: null, sabotage, notes: [], moveUsed: false };
   for (let r = 0; r < CONFIG.HAND; r++) G.players.forEach(p => p.hand.push(G.deck.pop()));
 }
 
@@ -56,12 +64,29 @@ function drawCard() {
   return card;
 }
 
+const tier = s => TIERS.find(t => s >= t.min);
+const clampU = u => Math.max(0, Math.min(100, u));
+
+function adjust(i, d) { // change a player's score (clamped 300–850) and detect a win
+  const p = G.players[i], b = p.score;
+  p.score = Math.max(CONFIG.MIN, Math.min(CONFIG.MAX, b + d));
+  if (p.score >= CONFIG.WIN && G.winner === null) G.winner = i;
+  return p.score - b;
+}
+
 function playCard(cardId, target = G.current, swapWith = null) {
-  // target = index of the player whose score changes. swapWith = index of a player to swap one random card with (or null).
-  const p = G.players[G.current], t = G.players[target];
+  // target = player whose score changes; swapWith = player to swap one random card with (or null)
+  const p = G.players[G.current], t = G.players[target], notes = [];
   const card = p.hand.splice(p.hand.findIndex(c => c.id === cardId), 1)[0];
   const before = t.score;
-  t.score = Math.max(CONFIG.MIN, Math.min(CONFIG.MAX, before + card.value)); // clamp 300–850
+  let d = card.value;
+  if (t.thin && d < 0) { d -= 5; notes.push('Thin file: one bad mark hits harder (−5 extra)'); }
+  const capped = adjust(target, d) !== d;
+  if (d < 0) t.lastHit = d;
+  const u = UTIL[card.id];
+  if (u) { t.util = clampU(t.util + u); notes.push(`${t.name}'s card balances ${u > 0 ? 'rise' : 'drop'}: utilization ${t.util}%`); }
+  if (card.suit === 'hearts') t.comps[card.comp] = true;
+  if (!t.balanced && Object.keys(t.comps).length === 5) { t.balanced = true; adjust(target, 25); notes.push('+25 Balanced profile: hearts in all 5 score factors'); }
   G.discard.push(card);
   if (swapWith !== null) {
     const o = G.players[swapWith];
@@ -69,9 +94,53 @@ function playCard(cardId, target = G.current, swapWith = null) {
     [p.hand[a], o.hand[b]] = [o.hand[b], p.hand[a]];
   }
   G.history.push({ turn: G.turn, name: p.name, target: t.name, self: target === G.current, card, before, after: t.score,
-                   swapName: swapWith !== null ? G.players[swapWith].name : null });
-  if (t.score >= CONFIG.WIN) G.winner = target;
-  return { card, before, after: t.score, delta: t.score - before };
+                   swapName: swapWith !== null ? G.players[swapWith].name : null, notes });
+  return { card, before, after: t.score, capped, notes };
+}
+
+function upkeep() { // runs once at the start of each turn
+  const i = G.current, p = G.players[i], n = [];
+  p.turns++;
+  if (p.thin && p.turns > 3) { p.thin = false; n.push('Your file is no longer thin. History is building'); }
+  if (!p.thin) { p.age++; if (p.age % 3 === 0) { adjust(i, 5); n.push('+5 Length of history: your accounts are aging'); } }
+  if (p.util <= 30) { adjust(i, 5); n.push('+5 Healthy utilization (30% or less)'); }
+  else if (p.util >= 70) { adjust(i, -10); n.push('−10 High utilization (70% or more)'); }
+  if (p.loan) {
+    const t = tier(p.score);
+    if (p.util < 70) { adjust(i, t.pay); n.push(`+${t.pay} Loan paid on time (${t.name} rate)`); }
+    else { adjust(i, -15); n.push('−15 Missed a loan payment: you borrowed more than you could afford'); }
+    if (--p.loan.left === 0) { p.loan = null; adjust(i, 10); n.push('+10 Loan paid off: credit mix bonus'); }
+  }
+  G.notes = n;
+}
+
+function moveList(p) { // the optional "Credit Moves" (one per turn) and why each might be locked
+  const locked = G.moveUsed ? 'Already used a move this turn' : (G.phase === 'resolve' ? 'Moves happen during your turn' : null);
+  const t = tier(p.score);
+  return [
+    { id: 'check', name: 'Check Credit Report', desc: 'Free, no score impact. Dispute an error: win back up to 15 points of your last bad mark. Once every 3 turns.',
+      why: locked || (p.turns < p.nextCheck ? `Available in ${p.nextCheck - p.turns} turn(s)` : null) },
+    { id: 'paydown', name: 'Pay Down Balances', desc: 'Cut your utilization by 40%. 30% or less earns a bonus each turn; 70%+ costs you.',
+      why: locked || (p.util <= 0 ? 'Balances already at 0%' : null) },
+    { id: 'starter', name: 'Open a Starter Card', desc: 'Ends your thin file now (−5 for the new account) so your history ages sooner.',
+      why: locked || (p.thin ? null : 'You already have a credit file') },
+    { id: 'loan', name: `Take a Loan (${t.name} rate)`, desc: `−10 now. Then 3 payments: +${t.pay} each if utilization is under 70%, −15 if you can't afford it. +10 when paid off.`,
+      why: locked || (p.thin ? "Thin file: lenders won't approve you yet" : p.score < 580 ? 'Score under 580: loan denied' : p.loan ? 'You already have a loan' : null) }
+  ];
+}
+
+function doMove(id) {
+  const i = G.current, p = G.players[i], n = [];
+  if (id === 'check') {
+    p.nextCheck = p.turns + 3;
+    if (p.lastHit) { const g = Math.min(15, -p.lastHit); adjust(i, g); p.lastHit = 0; n.push(`+${g} Error found and disputed. Checking regularly pays off`); }
+    else n.push('Clean report. Nothing to fix. Check again in a few turns');
+  }
+  if (id === 'paydown') { p.util = clampU(p.util - 40); n.push(`Balances paid down: utilization ${p.util}%`); }
+  if (id === 'starter') { p.thin = false; adjust(i, -5); n.push('−5 New account (hard inquiry). Thin file ended'); }
+  if (id === 'loan') { p.loan = { left: 3 }; adjust(i, -10); n.push('−10 Loan approved: new debt and a hard inquiry. Payments start next turn'); }
+  G.moveUsed = true;
+  return n;
 }
 
 function nextPlayer() { G.current = (G.current + 1) % G.players.length; G.turn++; }
@@ -190,11 +259,14 @@ function updateAction() {
 
 function startTurn() {
   const p = G.players[G.current];
-  G.phase = 'draw'; selected = null;
+  G.phase = 'draw'; selected = null; G.moveUsed = false;
+  upkeep();
   show('game');
   renderScoreboard(); renderTable(); renderHand(null, true);
   $('banner').innerHTML = `${esc(p.name)}'s turn<small>First to ${CONFIG.WIN} wins</small>`;
-  setMsg('Tap the deck to draw a card.');
+  const notes = G.notes.length ? '<small>Start of turn</small><br>' + G.notes.map(esc).join('<br>') + '<br>' : '';
+  if (G.winner !== null) { G.phase = 'resolve'; $('hand').innerHTML = '<div class="hidden-note">Credit King!</div>'; setMsg(notes); }
+  else setMsg(notes + 'Tap the deck to draw a card.');
   updateAction();
 }
 
@@ -252,10 +324,10 @@ async function onPlay() {
   $('hand').innerHTML = '<div class="hidden-note">Hand hidden — pass the phone</div>';
   renderScoreboard(target); renderTable(true);
   const t = G.players[target];
-  const capped = r.delta !== card.value ? ' (limit reached)' : '';
+  const capped = r.capped ? ' (limit reached)' : '';
   const on = target !== me ? `${esc(G.players[me].name)} played on <b>${esc(t.name)}</b><br>` : '';
   const swap = swapWith !== null ? `<br>Swapped a card with <b>${esc(G.players[swapWith].name)}</b>` : '';
-  setMsg(`${on}${esc(card.title)}<br><b>${fmt(card.value)}${capped}</b> · ${esc(t.name)} ${r.before} → <b>${r.after}</b>${swap}`);
+  setMsg(`${on}${esc(card.title)}<br><b>${fmt(card.value)}${capped}</b> · ${esc(t.name)} ${r.before} → <b>${r.after}</b>${swap}<br><small>${COMP[card.comp][0]} · ${COMP[card.comp][1]}% of a score</small>${r.notes.length ? '<br><small>' + r.notes.map(esc).join('<br>') + '</small>' : ''}`);
   updateAction();
 }
 
@@ -282,8 +354,37 @@ function renderHistory() {
   $('history-list').innerHTML = G && G.history.length
     ? [...G.history].reverse().map(h => `<div class="h-item"><small>Turn ${h.turn}</small><br>
         <b>${esc(h.name)}</b> played <span class="${h.card.suit === 'hearts' ? 'red' : ''}">${h.card.rank}${sym(h.card.suit)}</span>
-        ${h.self ? '' : ' on <b>' + esc(h.target) + '</b>'} — ${esc(h.card.title)}<br>${fmt(h.card.value)} · ${esc(h.target)} ${h.before} → ${h.after}${h.swapName ? '<br>Swapped a card with ' + esc(h.swapName) : ''}</div>`).join('')
+        ${h.self ? '' : ' on <b>' + esc(h.target) + '</b>'} — ${esc(h.card.title)}<br>${fmt(h.card.value)} · ${esc(h.target)} ${h.before} → ${h.after}${h.swapName ? '<br>Swapped a card with ' + esc(h.swapName) : ''}${h.notes && h.notes.length ? '<br><small>' + h.notes.map(esc).join(' · ') + '</small>' : ''}</div>`).join('')
     : '<p class="muted">No cards played yet.</p>';
+}
+
+/* --- Credit Moves & profiles --- */
+function renderMoves() {
+  const list = $('moves-list'); list.innerHTML = '';
+  moveList(G.players[G.current]).forEach(m => {
+    const b = document.createElement('button');
+    b.className = 'move'; b.disabled = !!m.why;
+    b.innerHTML = `<b>${esc(m.name)}</b><small>${esc(m.desc)}</small>${m.why ? `<small class="why">${esc(m.why)}</small>` : ''}`;
+    b.onclick = () => {
+      const n = doMove(m.id);
+      $('moves').classList.remove('open');
+      renderScoreboard(G.current);
+      if (G.winner !== null) { G.phase = 'resolve'; $('hand').innerHTML = '<div class="hidden-note">Credit King!</div>'; setMsg(n.map(esc).join('<br>')); }
+      else setMsg(n.map(esc).join('<br>') + '<br>' + (G.phase === 'draw' ? 'Tap the deck to draw a card.' : 'Choose a card to play.'));
+      updateAction();
+    };
+    list.appendChild(b);
+  });
+}
+
+function renderProfile() {
+  const names = { P: 'Pay', U: 'Owed', L: 'Age', N: 'New', M: 'Mix' };
+  $('profile-list').innerHTML = G.players.map(p => `<div class="prof">
+    <div class="prof-top"><b>${esc(p.name)}</b><span>${p.score} · ${tier(p.score).name}</span></div>
+    <small>Utilization ${p.util}%${p.util <= 30 ? ' (bonus zone)' : p.util >= 70 ? ' (danger zone)' : ''}</small>
+    <div class="bar"><i style="width:${p.util}%"></i></div>
+    <small>${p.thin ? 'Thin file: volatile, no loans' : 'History age: ' + p.age}${p.loan ? ' · Loan: ' + p.loan.left + ' payment(s) left' : ''}</small>
+    <div class="pills">${Object.keys(names).map(k => `<em class="${p.comps[k] ? 'on' : ''}">${names[k]}</em>`).join('')}</div></div>`).join('');
 }
 
 /* --- Wiring --- */
@@ -301,6 +402,8 @@ $('btn-again').onclick = () => startNewGame(lastNames, lastSab);
 $('btn-menu').onclick = () => show('home');
 document.querySelectorAll('[data-open]').forEach(b => b.onclick = () => {
   if (b.dataset.open === 'history') renderHistory();
+  if (b.dataset.open === 'moves') renderMoves();
+  if (b.dataset.open === 'profile') renderProfile();
   $(b.dataset.open).classList.add('open');
 });
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.closest('.modal').classList.remove('open'));

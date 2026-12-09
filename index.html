@@ -65,6 +65,8 @@
     <div id="hand"></div>
     <button class="btn gold" id="btn-action">Draw Card</button>
     <div class="toolbar">
+      <button data-open="moves">Moves</button>
+      <button data-open="profile">Profile</button>
       <button data-open="history">History</button>
       <button data-open="rules">Rules</button>
       <button id="btn-restart">Restart</button>
@@ -97,9 +99,31 @@
       <tr><td>King</td><td class="red">+25</td><td>−25</td></tr>
     </table>
     <p>Scores stay between <b>300</b> and <b>850</b>. First to reach <b>750</b> wins.</p>
+    <h2 style="margin-top:16px;font-size:1.2rem">Credit smart rules</h2>
+    <p><b>5 score factors.</b> Every card belongs to one: Payment history 35%, Amounts owed 30%, Length of history 15%, New credit 10%, Credit mix 10%. Play hearts in all five for a one-time +25.</p>
+    <p><b>Utilization.</b> Cards like Maxed out a credit card raise it; Paid a card in full lowers it. At the start of your turn, 30% or less = +5, 70% or more = −10.</p>
+    <p><b>Borrowing.</b> Your score sets your rate. A loan (−10) needs a score of 580+ and a real credit file. Pay on time while utilization is under 70% to earn +6 to +14 per payment; miss one and lose 15. Borrow only when you can afford it.</p>
+    <p><b>Thin file.</b> New players have little history: bad marks hit 5 harder and loans are denied. It ends after 3 turns, or sooner with a Starter Card. Start early and your history ages sooner (+5 every 3 turns).</p>
+    <p><b>Check your report.</b> Free, no score impact. Once every 3 turns, dispute an error to win back up to 15 points. <b>Pay Down Balances</b> cuts utilization by 40%. Use one Credit Move per turn from the Moves button.</p>
     <p><b>Sabotage Mode</b> (optional, set on the setup screen): play a card on any player. Hearts help them and spades hurt them. Playing a <b>7</b> also swaps one random card with an opponent.</p>
     <p>When you pass the phone, a privacy screen hides your hand.</p>
     <button class="btn gold" data-close>Got it</button>
+  </div></div>
+
+  <!-- MOVES -->
+  <div class="modal" id="moves"><div class="sheet">
+    <h2>Credit Moves</h2>
+    <p>One move per turn. Each one is a real credit habit.</p>
+    <div id="moves-list"></div>
+    <button class="btn ghost" data-close>Close</button>
+  </div></div>
+
+  <!-- PROFILE -->
+  <div class="modal" id="profile"><div class="sheet">
+    <h2>Credit profiles</h2>
+    <div id="profile-list"></div>
+    <p><b>5 score factors:</b> Pay (Payment history 35%), Owed (Amounts owed 30%), Age (Length of history 15%), New (New credit 10%), Mix (Credit mix 10%). Gold means you've built it with hearts.</p>
+    <button class="btn gold" data-close>Close</button>
   </div></div>
 
   <!-- CREDITS -->
